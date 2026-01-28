@@ -47,10 +47,10 @@ def onnx_export(
             f=output_path.as_posix(),
             input_names=ordered_input_names,
             output_names=output_names,
-            dynamic_axes=dynamic_axes,
-            do_constant_folding=True,
+            dynamic_shapes=dynamic_axes,
+            do_constant_folding=False,
             opset_version=opset,
-            dynamo = False
+            dynamo = True
         )
 
 
@@ -135,8 +135,10 @@ def convert_diffusion_transformer(model_path: str, output_path: str, opset: int,
     dit_input_names = ["x", "t", "cap_feats", "return_dict"]
     output_names = ["out_x"]
     dynamic_axes = {
-            "x": {2: "height", 3: "width"},
-            "encoder_hidden_states": {0: "sequence"},
+            "x": [{2: "height", 3: "width"}],
+            "t" : None,
+            "cap_feats": [{0: "sequence"}],
+            "patch_size" : None
         }
 
     onnx_export(
@@ -163,21 +165,6 @@ def convert_diffusion_transformer(model_path: str, output_path: str, opset: int,
 
     del pipeline.transformer
     
-
-
-    onnx_export(
-        pipeline.text_encoder,
-        # casting to torch.int32 until the CLIP fix is released: https://github.com/huggingface/transformers/pull/18515/files
-        model_args=(text_input.input_ids.to(device=device, dtype=torch.int32)),
-        output_path=output_path / "text_encoder" / "model.onnx",
-        ordered_input_names=["input_ids"],
-        output_names=["last_hidden_state", "pooler_output"],
-        dynamic_axes={
-            "input_ids": {0: "batch", 1: "sequence"},
-        },
-        opset=opset,
-    )
-    del pipeline.text_encoder
 
 if __name__ == "__main__":
     convert_diffusion_transformer("", "/models/Z-Image_ONNX", opset = 20, fp16 = True)
