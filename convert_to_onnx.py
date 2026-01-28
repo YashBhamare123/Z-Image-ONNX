@@ -55,7 +55,7 @@ def onnx_export(
 
 
 @torch.no_grad()
-def convert_models(model_path: str, output_path: str, opset: int, fp16: bool = False):
+def convert_text_encoder(model_path: str, output_path: str, opset: int, fp16: bool = False):
     dtype = torch.float16 if fp16 else torch.float32
     if fp16 and torch.cuda.is_available():
         device = "cuda"
@@ -98,7 +98,86 @@ def convert_models(model_path: str, output_path: str, opset: int, fp16: bool = F
         opset=opset,
     )
     del pipeline.text_encoder
+
+
+@torch.no_grad()
+def convert_diffusion_transformer(model_path: str, output_path: str, opset: int, fp16: bool = False):
+    dtype = torch.float16 if fp16 else torch.float32
+    if fp16 and torch.cuda.is_available():
+        device = "cuda"
+    elif fp16 and not torch.cuda.is_available():
+        raise ValueError("`float16` model export is only supported on GPUs with CUDA")
+    else:
+        device = "cpu"
+
+    pipeline = ZImagePipeline.from_pretrained(
+            'Tongyi-MAI/Z-Image-Turbo',
+            torch_dtype=dtype
+        ).to(device)
+
+    output_path = Path(output_path)
+
+    num_tokens = pipeline.text_encoder.config.max_position_embeddings
+    hidden_size = pipeline.text_encoder.config.hidden_size
+
+    # DIFFUSION TRANSFORMER
+    dit_in_channels = pipeline.transformer.config.in_channels
+    dit_sample_size = 128
+    transformer_path = output_path / "transformer" / "model.onnx"
+
+    dit_inputs=(
+            [torch.randn(dit_in_channels, 1, dit_sample_size, dit_in_channels).to(device=device, dtype=dtype)],
+            torch.randn(1).to(device=device, dtype=dtype),
+            [torch.randn(num_tokens, hidden_size).to(device=device, dtype=dtype)],
+            False,
+        )
+
+    dit_input_names = ["x", "t", "cap_feats", "return_dict"]
+    output_names = ["out_x"]
+    dynamic_axes = {
+            "x": {2: "height", 3: "width"},
+            "encoder_hidden_states": {0: "sequence"},
+        }
+
+    onnx_export(
+        pipeline.transformer,
+        model_args = dit_inputs,
+        output_path = transformer_path,
+        ordered_input_names = dit_input_names,
+        output_names = output_names,
+        dynamic_axes = dynamic_axes,
+        opset = opset
+    )
+
+    transformer_path = str(transformer_path.absolute().as_posix())
+    transformer_dir = os.path.dirnam(transformer_path)
+    transformer = onnx.load(transformer_path)
+
+    onnx.save_model(
+        transformer,
+        transformer_path,
+        all_tensors_to_one_file = True,
+        location="weights.pb",
+        convert_attribute=False,
+    )
+
+    del pipeline.transformer
     
 
+
+    onnx_export(
+        pipeline.text_encoder,
+        # casting to torch.int32 until the CLIP fix is released: https://github.com/huggingface/transformers/pull/18515/files
+        model_args=(text_input.input_ids.to(device=device, dtype=torch.int32)),
+        output_path=output_path / "text_encoder" / "model.onnx",
+        ordered_input_names=["input_ids"],
+        output_names=["last_hidden_state", "pooler_output"],
+        dynamic_axes={
+            "input_ids": {0: "batch", 1: "sequence"},
+        },
+        opset=opset,
+    )
+    del pipeline.text_encoder
+
 if __name__ == "__main__":
-    convert_models("", "/models/Z-Image_ONNX", opset = 20, fp16 = True)
+    convert_diffusion_transformer("", "/models/Z-Image_ONNX", opset = 20, fp16 = True)
